@@ -12,12 +12,9 @@ Subject: [PATCH] net: phy: realtek: rtl826x USXGMII CFW, LED config, and built-i
    link-solid + RX/TX activity blink cleanly.
 3. When CONFIG_REALTEK_PHY is built-in (y) alongside built-in MAC drivers,
    rtl826x_config_init() runs before SquashFS rootfs mounts and returns
-   -EPROBE_DEFER on request_firmware("rtl8261n.bin"). phy_attach_direct()
-   treats any non-zero phy_init_hw() return as fatal and falls back to
-   genphy_c45_driver, permanently detaching RTL8261N. Instead, leave the
-   RTL8261N driver bound with fw_loaded = false and complete patch + CFW +
-   LED + polarity setup on the first rtl826x_config_aneg() once rootfs is
-   mounted.
+   -EPROBE_DEFER on request_firmware("rtl8261n.bin"). Stay bound with
+   fw_loaded = false and complete patch + CFW + LED + polarity setup on the
+   first rtl826x_config_aneg() once rootfs is mounted.
 
 --- a/drivers/net/phy/realtek/realtek.h
 +++ b/drivers/net/phy/realtek/realtek.h
@@ -26,20 +23,12 @@ Subject: [PATCH] net: phy: realtek: rtl826x USXGMII CFW, LED config, and built-i
  	struct rtlgen_phy_patch_db *patch;
  	bool enable_pma_low_power:1;
 +	bool fw_loaded:1;
- };
- 
- int rtl822x_hwmon_init(struct phy_device *phydev);
+ 	struct phy_device *phydev;
+ 	struct delayed_work sds_work;
+ 	bool sds_work_disabled;
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
-@@ -19,6 +19,7 @@
- #include <linux/bitfield.h>
- #include <linux/of.h>
- #include <linux/phy.h>
-+#include <linux/printk.h>
- #include <linux/netdevice.h>
- #include <linux/module.h>
- #include <linux/delay.h>
-@@ -330,6 +331,13 @@ struct rtl8261x_fw_entry {
+@@ -317,6 +317,11 @@
  #define RTL826X_VEND1_SERDES_GLOBAL_CFG		0xc1
  #define   RTL826X_VEND1_SERDES_GLOBAL_CFG_HSI_INV	BIT(6)
  #define   RTL826X_VEND1_SERDES_GLOBAL_CFG_HSO_INV	BIT(7)
@@ -48,33 +37,46 @@ Subject: [PATCH] net: phy: realtek: rtl826x USXGMII CFW, LED config, and built-i
 +#define RTL826X_VEND1_LED_MODE_L(n)		(0x15 + (n) * 2)
 +#define RTL826X_VEND1_LED_MODE_H(n)		(0x16 + (n) * 2)
 +#define   RTL826X_VEND1_LED_MODE_H_MASK		GENMASK(9, 0)
-+#define RTL826X_VEND1_SDS_DATA			0x141
-+#define RTL826X_VEND1_SDS_CMD			0x143
  
+ #define RTL826X_SDS_PAGE_LINK			0x05
+ #define RTL826X_SDS_REG_LINK			0x00
+@@ -329,6 +334,10 @@
+ #define RTL826X_SDS_POLL_MS			100
+ #define RTL826X_SDS_MAX_RESETS			20
+ 
++#define RTL826X_SDS_PAGE_USXGMII_CFW		0x07
++#define RTL826X_SDS_REG_USXGMII_CFW		0x10
++#define RTL826X_SDS_USXGMII_CFW_BASE		0x8000
++
  #define RTL826X_VEND1_PKG_MODEL			0x103
  #define   RTL826X_VEND1_PKG_MODEL_8251		0x8251
-@@ -3491,6 +3499,61 @@ static int rtl826x_config_serdes_polarit
- 			      RTL826X_VEND1_SERDES_GLOBAL_CFG, mask, val);
+ #define   RTL826X_VEND1_PKG_MODEL_8254		0x8254
+@@ -3423,6 +3432,11 @@
+ 	phy_disable_eee_mode(phydev, ETHTOOL_LINK_MODE_10000baseT_Full_BIT);
+ 
+ 	ret = rtl826x_patch_db_init(phydev);
++	if (ret == -EPROBE_DEFER && !IS_MODULE(CONFIG_REALTEK_PHY)) {
++		phydev_info(phydev,
++			    "firmware not ready yet; deferring patch load until link setup\n");
++		ret = 0;
++	}
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -3464,9 +3478,60 @@
+ 			      mask, set);
  }
  
 +static int rtl826x_config_usxgmii_cfw(struct phy_device *phydev)
 +{
-+	struct device_node *np = phydev->mdio.dev.of_node;
 +	u32 cfw;
-+	int ret;
 +
-+	if (!np || of_property_read_u32(np, "realtek,usxgmii-cfw", &cfw))
++	if (device_property_read_u32(&phydev->mdio.dev, "realtek,usxgmii-cfw", &cfw))
 +		return 0;
 +
-+	/* Write SDS page 0x07 reg 0x10 = 0x8000 | (cfw & 0xff) via MMD 30 */
-+	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_SDS_DATA,
-+			    0x8000 | (cfw & 0xff));
-+	if (ret < 0)
-+		return ret;
-+
-+	/* CMD: busy(15) | write(11) | reg=0x10(10:6) | page=0x07(5:0) = 0x8c07 */
-+	return phy_write_mmd(phydev, MDIO_MMD_VEND1, RTL826X_VEND1_SDS_CMD,
-+			     0x8c07);
++	return rtl826x_phy_patch_sds_set(phydev, RTL826X_SDS_PAGE_USXGMII_CFW,
++					 RTL826X_SDS_REG_USXGMII_CFW,
++					 RTL826X_SDS_USXGMII_CFW_BASE | (cfw & 0xff));
 +}
 +
 +static int rtl826x_config_leds(struct phy_device *phydev)
@@ -117,23 +119,32 @@ Subject: [PATCH] net: phy: realtek: rtl826x USXGMII CFW, LED config, and built-i
 +
  static int rtl826x_config_init(struct phy_device *phydev)
  {
- 	struct rtl826x_priv *priv = phydev->priv;
-@@ -3512,6 +3575,18 @@ static int rtl826x_config_init(struct ph
+ 	const unsigned int max_dereset_tries = 5;
++	struct rtl826x_priv *priv = phydev->priv;
+ 	unsigned int tries = 0;
+ 	int ret;
  
- 	ret = rtlgen_phy_patch(phydev);
- 	if (ret) {
-+#if IS_BUILTIN(CONFIG_REALTEK_PHY)
-+		/*
-+		 * Built-in MAC drivers probe before SquashFS rootfs mounts;
-+		 * deferring inside phy_init_hw() causes phy_attach_direct() to
-+		 * fall back to genphy_c45_driver. Stay bound and retry on open.
-+		 */
-+		if (ret == -EPROBE_DEFER || ret == -ENOENT) {
-+			phydev_info(phydev,
-+				    "firmware not ready yet; deferring patch load until link setup\n");
-+			return 0;
+@@ -3484,6 +3549,19 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (!priv->patch) {
++		ret = rtl826x_patch_db_init(phydev);
++		if (ret == -EPROBE_DEFER) {
++			/* Keep bootloader PHY state until rootfs mounts firmware. */
++			ret = rtl826x_config_usxgmii_cfw(phydev);
++			if (ret)
++				return ret;
++			return rtl826x_config_serdes_polarity(phydev);
 +		}
-+#endif
++		if (ret < 0)
++			return ret;
++	}
++
+ 	/* Soft-reset (MMD30.0x145); after release wait datasheet t7 SMI-ready */
+ 	ret = phy_set_bits_mmd(phydev, MDIO_MMD_VEND1, 0x145, BIT(0));
+ 	if (ret < 0)
+@@ -3507,6 +3585,15 @@
  		phydev_err(phydev, "patch failed!! %d\n", ret);
  		return ret;
  	}
@@ -149,18 +160,21 @@ Subject: [PATCH] net: phy: realtek: rtl826x USXGMII CFW, LED config, and built-i
  
  	return rtl826x_config_serdes_polarity(phydev);
  }
-@@ -3550,6 +3625,14 @@ static int rtl826x_config_aneg(struct ph
+@@ -3561,10 +3648,17 @@
+ 
+ static int rtl826x_config_aneg(struct phy_device *phydev)
  {
- 	struct rtl826x_priv *priv = phydev->priv;
++	struct rtl826x_priv *priv = phydev->priv;
+ 	bool changed = false;
+ 	u16 reg;
  	int ret;
-+
+ 
 +	if (!priv->fw_loaded) {
 +		ret = rtl826x_config_init(phydev);
-+		if (ret)
++		if (ret < 0)
 +			return ret;
-+		if (!priv->fw_loaded)
-+			return 0;
 +	}
- 
- 	if (phydev->autoneg == AUTONEG_DISABLE) {
- 		ret = rtl826x_config_aneg_forced(phydev);
++
+ 	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
+ 	if (phydev->autoneg == AUTONEG_DISABLE)
+ 		return genphy_c45_pma_setup_forced(phydev);
