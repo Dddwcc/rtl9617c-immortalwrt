@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "rtk-taurus.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/phy/phy.h>
+
+/*
+ * Shared board description for the X67S 10G PON SFU (stock XP602XVR / X67S,
+ * PKG=BGA15, 512 MiB DDR3-1866 16-bit, 128 MiB ESMT F50L1G41LB SPI-NAND,
+ * 1x 10G LAN via RTL8261N on Port 6 + 1x 1G LAN via internal GPHY on Port 0,
+ * Semtech GN28L96 BOSA on I2C0 0x51, no Wi-Fi / USB / FXS).
+ *
+ * Kept SoC-neutral so both the stock RTL9615C board (rtl9615c-x67s.dts) and a
+ * future RTL9617C CPU-swapped variant can share this file cleanly.
+ *
+ * Hardware parameters below are verified from the stock X67S dump
+ * (ubi_DTB0.dts, uboot_env.txt, config_hs.xml, scfg.txt, ca-ne.ko,
+ * extGphy.ko, rtk-ms-phyOnly.ko, and live BL2/BL31/U-Boot serial log).
+ */
+/ {
+	aliases {
+		serial0 = &uart0;
+		i2c0 = &i2c0;
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "earlycon console=ttyS0,115200n8 loglevel=7 ubi.fm_autoconvert=1 clk_ignore_unused";
+		rootdisk = <&ubi_rootdisk>;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0 0 0 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		lan_deepq: lan-deepq@c000000 {
+			reg = <0 0x0c000000 0 0x01500000>;
+		};
+		tz-smc@eeff000 {
+			reg = <0 0x0eeff000 0 0x1000>;
+			no-map;
+		};
+		ramoops@ff80000 {
+			compatible = "ramoops";
+			reg = <0 0x0ff80000 0 0x40000>;
+			record-size = <0x10000>;
+			console-size = <0x10000>;
+			pmsg-size = <0x10000>;
+		};
+		tz@ffc0000 {
+			reg = <0 0x0ffc0000 0 0x40000>;
+			no-map;
+		};
+		/*
+		 * PE0/PE1 ATU windows shadow these physical DDR regions with PE
+		 * firmware and NI/PCIe/DMA MMIO. Keep Linux skb/DMA pools out.
+		 */
+		pe-atu-shadow@fc00000 {
+			reg = <0 0x0fc00000 0 0x00010000>,
+			      <0 0x10000000 0 0x00100000>,
+			      <0 0x11000000 0 0x00100000>,
+			      <0 0x12000000 0 0x00100000>,
+			      <0 0x13000000 0 0x00100000>,
+			      <0 0x1fc00000 0 0x00010000>;
+			no-map;
+		};
+	};
+
+	x67s_leds: leds {
+		compatible = "gpio-leds";
+
+		internet {
+			label = "LED_PPP_G";
+			gpios = <&gpio_bank0 2 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+		los {
+			label = "LED_LOS";
+			gpios = <&gpio_bank0 10 GPIO_ACTIVE_LOW>;
+		};
+		pon {
+			label = "LED_PON";
+			gpios = <&gpio_bank0 9 GPIO_ACTIVE_LOW>;
+		};
+		led_power: power {
+			label = "LED_PWR_G";
+			gpios = <&gpio_bank0 11 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+		lan1 {
+			label = "LED_EPHY0";
+			gpios = <&gpio_bank0 4 GPIO_ACTIVE_LOW>;
+		};
+		lan2 {
+			label = "LED_EPHY1";
+			gpios = <&gpio_bank0 3 GPIO_ACTIVE_LOW>;
+		};
+		lan3 {
+			label = "LED_EPHY2";
+			gpios = <&gpio_bank0 1 GPIO_ACTIVE_LOW>;
+		};
+		lan4 {
+			label = "LED_EPHY3";
+			gpios = <&gpio_bank0 0 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&gpio_bank0 8 GPIO_ACTIVE_LOW>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+	scl-gpios = <&gpio_bank2 4 GPIO_ACTIVE_HIGH>;
+	sda-gpios = <&gpio_bank2 5 GPIO_ACTIVE_HIGH>;
+
+	bosa0: optical-front-end@51 {
+		compatible = "realtek,rtl9617c-bosa";
+		reg = <0x51>;
+		nvmem-cells = <&bosa_calibration>;
+		nvmem-cell-names = "calibration";
+	};
+};
+
+&mdio {
+	status = "okay";
+
+	/* 1G jack on switch port 0 uses internal GPHY at address 1 */
+	phy1: ethernet-phy@1 {
+		reg = <1>;
+	};
+
+	/*
+	 * 10G jack on switch port 6 uses external RTL8261N (0x001ccaf3) at
+	 * MDIO address 8. Stock U-Boot and rtk-ms-phyOnly.ko
+	 * (__eth_phy_rtkmsphy_init @ 0xde0..0xe90) require:
+	 *   - SerDes TX polarity inverted (MMD30.0xc1 BIT(7))
+	 *   - USXGMII CFW = 0xaa (SDS page 0x07 reg 0x10 = 0x80aa)
+	 */
+	phy_10g: ethernet-phy@8 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <8>;
+		tx-polarity = <PHY_POL_INVERT>;
+		realtek,usxgmii-cfw = <0xaa>;
+	};
+};
+
+&ni {
+	memory-region = <&lan_deepq>;
+	nvmem-cells = <&base_mac 0>;
+	nvmem-cell-names = "mac-address";
+	status = "okay";
+
+	ethernet-ports {
+		port@0 {
+			reg = <0>;
+			label = "lan2";
+			nvmem-cells = <&base_mac 2>;
+			nvmem-cell-names = "mac-address";
+			phy-mode = "internal";
+			phy-handle = <&phy1>;
+		};
+		port@6 {
+			reg = <6>;
+			label = "lan1";
+			nvmem-cells = <&base_mac 1>;
+			nvmem-cell-names = "mac-address";
+			phy-mode = "usxgmii";
+			phy-handle = <&phy_10g>;
+			phys = <&serdes_p6>;
+		};
+	};
+};
+
+&pon {
+	status = "okay";
+	nvmem-cells = <&epon_mac 0>, <&base_mac 0>, <&pon_sn>,
+		      <&pon_vendor_id>, <&oam_model>, <&equipment_id>,
+		      <&hardware_version>, <&software_version>, <&omcc_version>;
+	nvmem-cell-names = "mac-address", "base-mac", "pon-serial",
+			   "pon-vendor-id", "oam-model", "equipment-id",
+			   "hardware-version", "software-version", "omcc-version";
+	realtek,optical-front-end = <&bosa0>;
+	/* Verified from stock ca-ne.ko .data: tx_disable_gpio = 15 (bank0 pin15) */
+	tx-disable-gpios = <&gpio_bank0 15 GPIO_ACTIVE_HIGH>;
+	realtek,burst-polarity = <0>;
+	realtek,los-invert = <0>;
+	/*
+	 * uni_ports[] requires exactly 4 entries: UNI1 = port 6 (10G),
+	 * UNI2 = port 0 (1G), padded with unused internal GPHY ports 1 and 2.
+	 */
+	realtek,uni-ports = /bits/ 8 <6 0 1 2>;
+};
+
+&qspi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		/* Matches stock ubi_DTB0.dts sf-ctrl@f4324000 (1-bit safe default). */
+		spi-tx-bus-width = <1>;
+		spi-rx-bus-width = <1>;
+
+		/*
+		 * Exact 128 MiB ESMT F50L1G41LB partition layout from stock
+		 * U-Boot mtdparts (982 PEBs in ubi_device, 10 top blocks BBT).
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "boot";
+				reg = <0x0 0x2c0000>;
+				read-only;
+			};
+			partition@340000 {
+				label = "env";
+				reg = <0x340000 0x40000>;
+			};
+			partition@380000 {
+				label = "env2";
+				reg = <0x380000 0x40000>;
+			};
+			partition@3c0000 {
+				label = "static_conf";
+				reg = <0x3c0000 0x40000>;
+			};
+
+			ubi_partition: partition@400000 {
+				label = "ubi_device";
+				reg = <0x400000 0x7ac0000>;
+				compatible = "linux,ubi";
+
+				volumes {
+					ubi_rootdisk: ubi-volume-fit {
+						volname = "fit";
+					};
+
+					ubi_factory: ubi-volume-factory {
+						volname = "factory";
+
+						nvmem-layout {
+							compatible = "fixed-layout";
+							#address-cells = <1>;
+							#size-cells = <1>;
+
+							base_mac: mac-address@1000 {
+								compatible = "mac-base";
+								reg = <0x1000 0x6>;
+								#nvmem-cell-cells = <1>;
+							};
+
+							mac_count: mac-count@1006 {
+								reg = <0x1006 0x4>;
+							};
+
+							epon_mac: mac-address@1010 {
+								compatible = "mac-base";
+								reg = <0x1010 0x6>;
+								#nvmem-cell-cells = <1>;
+							};
+
+							pon_sn: pon-serial@1020 {
+								reg = <0x1020 0x10>;
+							};
+
+							device_sn: device-serial@1030 {
+								reg = <0x1030 0x20>;
+							};
+
+							pon_vendor_id: pon-vendor-id@1050 {
+								reg = <0x1050 0x10>;
+							};
+
+							oam_model: oam-model@1060 {
+								reg = <0x1060 0x10>;
+							};
+
+							equipment_id: equipment-id@1070 {
+								reg = <0x1070 0x20>;
+							};
+
+							hardware_version: hardware-version@1090 {
+								reg = <0x1090 0x20>;
+							};
+
+							software_version: software-version@10b0 {
+								reg = <0x10b0 0x20>;
+							};
+
+							omcc_version: omcc-version@10d0 {
+								reg = <0x10d0 0x10>;
+							};
+
+							bosa_calibration: bosa-calibration@4000 {
+								reg = <0x4000 0x400>;
+							};
+						};
+					};
+				};
+			};
+		};
+	};
+};
+
+/* Match stock X67S ubi_DTB0.dts thermal@0xf4320264 deviation = 0x1388 (5 C). */
+&cpu_thermal {
+	deviation = <5000>;
+};
+
+&serdes {
+	status = "okay";
+};
+
+&trng {
+	self-test;
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&vsfc {
+	status = "disabled";
+};
+
+&watchdog {
+	reset-on-timeout;
+	delay-reset = <134>;
+	status = "okay";
+};

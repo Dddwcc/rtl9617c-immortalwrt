@@ -1,0 +1,135 @@
+From: crysister <37686966+crysister@users.noreply.github.com>
+Subject: [PATCH] net: phy: realtek: RTL826x USXGMII CFW property and built-in deferred firmware load
+
+Add two board-integration fixes for Realtek RTL8261N on Taurus (RTL9615C /
+RTL9617C) platforms where CONFIG_REALTEK_PHY=y and CONFIG_RTL9617C_NI=y
+are both built into the kernel:
+
+1. Support an optional "realtek,usxgmii-cfw" DT u32 property (e.g. 0xaa).
+   On X67S, both stock U-Boot and rtk-ms-phyOnly.ko (__eth_phy_rtkmsphy_init
+   @ 0xde0..0xe50) program RTL8261N SDS page 0x07 reg 0x10 to 0x80aa for
+   Taurus Port 6 USXGMII interoperability, whereas rtl8261n.bin sets it to
+   0x8003. Applying the DT property immediately after rtlgen_phy_patch()
+   restores the board-required CFW without affecting any other device.
+
+2. Defer firmware loading cleanly when CONFIG_REALTEK_PHY=y is built-in.
+   On SquashFS rootfs images, /lib/firmware/rtl8261n.bin is not yet mounted
+   when taurus-mdio and rtl9617c-ni probe. Returning -EPROBE_DEFER from
+   rtl826x_probe() leaves phydev->mdio.dev.driver == NULL, causing
+   phy_attach_direct() in built-in rtl9617c-ni to bind genphy_c45_driver
+   permanently so rtl8261n.bin, TX polarity inversion, and SDS reset work
+   never run. Instead, bind the RTL8261N driver with fw_loaded=false, avoid
+   soft-resetting bootloader state until firmware is readable, and perform
+   the full config_init() + patch load on the first rtl826x_config_aneg()
+   once userspace brings the interface up.
+
+Signed-off-by: crysister <37686966+crysister@users.noreply.github.com>
+---
+--- a/drivers/net/phy/realtek/realtek.h	2026-12-12 14:34:07.960512304 +0800
++++ b/drivers/net/phy/realtek/realtek.h	2026-12-12 14:34:07.984557159 +0800
+@@ -11,6 +11,7 @@
+ struct rtl826x_priv {
+ 	struct rtlgen_phy_patch_db *patch;
+ 	bool enable_pma_low_power:1;
++	bool fw_loaded:1;
+ 	struct phy_device *phydev;
+ 	struct delayed_work sds_work;
+ 	bool sds_work_disabled;
+--- a/drivers/net/phy/realtek/realtek_main.c	2026-12-12 14:34:07.961578490 +0800
++++ b/drivers/net/phy/realtek/realtek_main.c	2026-12-12 14:34:07.985400494 +0800
+@@ -329,6 +329,10 @@
+ #define RTL826X_SDS_POLL_MS			100
+ #define RTL826X_SDS_MAX_RESETS			20
+ 
++#define RTL826X_SDS_PAGE_USXGMII_CFW		0x07
++#define RTL826X_SDS_REG_USXGMII_CFW		0x10
++#define RTL826X_SDS_USXGMII_CFW_BASE		0x8000
++
+ #define RTL826X_VEND1_PKG_MODEL			0x103
+ #define   RTL826X_VEND1_PKG_MODEL_8251		0x8251
+ #define   RTL826X_VEND1_PKG_MODEL_8254		0x8254
+@@ -3423,6 +3427,11 @@
+ 	phy_disable_eee_mode(phydev, ETHTOOL_LINK_MODE_10000baseT_Full_BIT);
+ 
+ 	ret = rtl826x_patch_db_init(phydev);
++	if (ret == -EPROBE_DEFER && !IS_MODULE(CONFIG_REALTEK_PHY)) {
++		phydev_info(phydev,
++			    "firmware not ready yet; deferring patch load until link setup\n");
++		ret = 0;
++	}
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -3464,9 +3473,22 @@
+ 			      mask, set);
+ }
+ 
++static int rtl826x_config_usxgmii_cfw(struct phy_device *phydev)
++{
++	u32 cfw;
++
++	if (device_property_read_u32(&phydev->mdio.dev, "realtek,usxgmii-cfw", &cfw))
++		return 0;
++
++	return rtl826x_phy_patch_sds_set(phydev, RTL826X_SDS_PAGE_USXGMII_CFW,
++					 RTL826X_SDS_REG_USXGMII_CFW,
++					 RTL826X_SDS_USXGMII_CFW_BASE | (cfw & 0xff));
++}
++
+ static int rtl826x_config_init(struct phy_device *phydev)
+ {
+ 	const unsigned int max_dereset_tries = 5;
++	struct rtl826x_priv *priv = phydev->priv;
+ 	unsigned int tries = 0;
+ 	int ret;
+ 
+@@ -3484,6 +3506,19 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	if (!priv->patch) {
++		ret = rtl826x_patch_db_init(phydev);
++		if (ret == -EPROBE_DEFER) {
++			/* Keep bootloader PHY state until rootfs mounts firmware. */
++			ret = rtl826x_config_usxgmii_cfw(phydev);
++			if (ret)
++				return ret;
++			return rtl826x_config_serdes_polarity(phydev);
++		}
++		if (ret < 0)
++			return ret;
++	}
++
+ 	/* Soft-reset (MMD30.0x145); after release wait datasheet t7 SMI-ready */
+ 	ret = phy_set_bits_mmd(phydev, MDIO_MMD_VEND1, 0x145, BIT(0));
+ 	if (ret < 0)
+@@ -3507,6 +3542,11 @@
+ 		phydev_err(phydev, "patch failed!! %d\n", ret);
+ 		return ret;
+ 	}
++	priv->fw_loaded = true;
++
++	ret = rtl826x_config_usxgmii_cfw(phydev);
++	if (ret)
++		return ret;
+ 
+ 	return rtl826x_config_serdes_polarity(phydev);
+ }
+@@ -3561,10 +3601,17 @@
+ 
+ static int rtl826x_config_aneg(struct phy_device *phydev)
+ {
++	struct rtl826x_priv *priv = phydev->priv;
+ 	bool changed = false;
+ 	u16 reg;
+ 	int ret;
+ 
++	if (!priv->fw_loaded) {
++		ret = rtl826x_config_init(phydev);
++		if (ret < 0)
++			return ret;
++	}
++
+ 	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
+ 	if (phydev->autoneg == AUTONEG_DISABLE)
+ 		return genphy_c45_pma_setup_forced(phydev);

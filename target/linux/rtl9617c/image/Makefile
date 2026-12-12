@@ -124,4 +124,14 @@ define Device/youhua_pt1570_r10_4ge
 endef
 TARGET_DEVICES += youhua_pt1570_r10_4ge
 
+define Device/generic_x67s_rtl9615c
+  DEVICE_VENDOR := Generic
+  DEVICE_MODEL := X67S
+  DEVICE_VARIANT := RTL9615C
+  SUPPORTED_DEVICES := generic,x67s-rtl9615c
+  DEVICE_DTS := rtl9615c-x67s
+  DEVICE_PACKAGES := $(RTL9617C_COMMON_PACKAGES) rtl826x-firmware
+endef
+TARGET_DEVICES += generic_x67s_rtl9615c
+
 $(eval $(call BuildImage))

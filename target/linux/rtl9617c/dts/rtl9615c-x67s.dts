@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/dts-v1/;
+
+#include "rtl9617c-x67s.dtsi"
+
+/ {
+	model = "Generic X67S (RTL9615C)";
+	compatible = "generic,x67s-rtl9615c", "realtek,rtl9615c", "realtek,rtl9617c";
+};
+
+/*
+ * Stock X67S BL2 boots RTL9615C Cortex-A55 at 1000 MHz. Trim the >1000 MHz
+ * RTL9617C steps on the stock RTL9615C variant and include the 625/900 MHz
+ * steps present in stock ubi_DTB0.dts. A future RTL9617C-swapped variant can
+ * include rtl9617c-x67s.dtsi directly and keep the full 400..1200 MHz table.
+ */
+&cpu_opp {
+	/delete-node/ opp-1050000000;
+	/delete-node/ opp-1100000000;
+	/delete-node/ opp-1150000000;
+	/delete-node/ opp-1200000000;
+
+	opp-625000000 {
+		opp-hz = /bits/ 64 <625000000>;
+		clock-latency-ns = <20000000>;
+	};
+	opp-900000000 {
+		opp-hz = /bits/ 64 <900000000>;
+		clock-latency-ns = <20000000>;
+	};
+};
