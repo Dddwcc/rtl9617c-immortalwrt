@@ -1108,13 +1108,17 @@ static int rtl_ni_probe(struct platform_device *pdev)
 				rxq->irq, ret);
 			return ret;
 		}
-		if (ni->qm.num_rxq > 1 && c < nr_cpu_ids && cpu_possible(c)) {
-			irq_set_affinity_and_hint(rxq->irq, cpumask_of(c));
-			ret = devm_add_action_or_reset(dev,
-						       rtl_ni_irq_affinity_clear,
-						       rxq);
-			if (ret)
-				return ret;
+		if (ni->qm.num_rxq > 1 && nr_cpu_ids > 0) {
+			unsigned int cpu = c % nr_cpu_ids;
+
+			if (cpu_possible(cpu)) {
+				irq_set_affinity_and_hint(rxq->irq, cpumask_of(cpu));
+				ret = devm_add_action_or_reset(dev,
+							       rtl_ni_irq_affinity_clear,
+							       rxq);
+				if (ret)
+					return ret;
+			}
 		}
 	}
 

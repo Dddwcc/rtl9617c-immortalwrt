@@ -2,6 +2,11 @@
 #include <linux/clk-provider.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/math64.h>
+#ifdef CONFIG_ARM64
+#include <asm/barrier.h>
+#include <asm/sysreg.h>
+#endif
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/mfd/syscon.h>
@@ -759,7 +764,7 @@ static bool taurus_pe_try_switch_to_fpll(struct taurus_clk_reg *clk_reg,
 	}
 	taurus_clk_rmw(clk_reg, TAURUS_REG_PEDIV, mask, val);
 	pediv = taurus_clk_read(clk_reg, TAURUS_REG_PEDIV);
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+	taurus_udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
 
 	if (sync_ccf && clk_reg->mux_pe_hw) {
 		struct clk_hw *fpll_parent =
@@ -857,6 +862,33 @@ static int taurus_cpu_determine_rate(struct clk_hw *hw,
 	return 0;
 }
 
+/*
+ * taurus_soc_clks_setup() runs via CLK_OF_DECLARE before arch_timer registers
+ * its delay timer, so udelay() uses an uncalibrated zero lpj loop at boot.
+ * Use CNTPCT_EL0 directly when CNTFRQ_EL0 is populated (set by BL1 to 25 MHz)
+ * so early CPLL reset/lock/switch delays stay accurate.
+ */
+static void taurus_udelay(unsigned int usecs)
+{
+#ifdef CONFIG_ARM64
+	u64 freq = read_sysreg(cntfrq_el0);
+
+	if (freq) {
+		u64 ticks = DIV_ROUND_UP_ULL((u64)usecs * freq, 1000000ULL);
+		u64 start;
+
+		isb();
+		start = read_sysreg(cntpct_el0);
+		do {
+			cpu_relax();
+			isb();
+		} while ((read_sysreg(cntpct_el0) - start) < ticks);
+		return;
+	}
+#endif
+	udelay(usecs);
+}
+
 static int taurus_cpu_wait_cpll_lock(struct taurus_cpu_daemon *cpud)
 {
 	unsigned int i;
@@ -865,7 +897,7 @@ static int taurus_cpu_wait_cpll_lock(struct taurus_cpu_daemon *cpud)
 		if (taurus_clk_read(cpud->regs, TAURUS_REG_SYS_INT) &
 		    BIT(TAURUS_SYS_INT_CPLL_LOCK))
 			return 0;
-		udelay(10);
+		taurus_udelay(10);
 	}
 
 	return -ETIMEDOUT;
@@ -891,7 +923,7 @@ static int taurus_cpu_program_clock(struct taurus_cpu_daemon *cpud, u32 div,
 	taurus_clk_rmw(cpud->regs, TAURUS_REG_CPLLDIV,
 		       BIT(TAURUS_CPLLDIV_CF_SEL), BIT(TAURUS_CPLLDIV_CF_SEL));
 	taurus_clk_read(cpud->regs, TAURUS_REG_CPLLDIV);
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+	taurus_udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
 
 	v = taurus_clk_read(cpud->regs, TAURUS_REG_CPLLDIV);
 	if (!(v & BIT(TAURUS_CPLLDIV_CF_SEL)))
@@ -901,7 +933,7 @@ static int taurus_cpu_program_clock(struct taurus_cpu_daemon *cpud, u32 div,
 		taurus_clk_rmw(cpud->regs, TAURUS_REG_CPLL0,
 			       TAURUS_CPLL_RSTB_MASK, 0);
 		taurus_clk_read(cpud->regs, TAURUS_REG_CPLL0);
-		udelay(TAURUS_DELAY_PLL_FOR_RESET);
+		taurus_udelay(TAURUS_DELAY_PLL_FOR_RESET);
 
 		taurus_clk_write(cpud->regs, TAURUS_REG_SYS_INT,
 				 BIT(TAURUS_SYS_INT_CPLL_LOCK));
@@ -926,7 +958,7 @@ static int taurus_cpu_program_clock(struct taurus_cpu_daemon *cpud, u32 div,
 			pr_err("taurus-clk: CPLL lock timeout, staying on F2C\n");
 			return -ETIMEDOUT;
 		}
-		udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+		taurus_udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
 	} else {
 		taurus_clk_rmw(cpud->regs, TAURUS_REG_CPLLDIV,
 			       BIT(TAURUS_CPLLDIV_MODE_OVERRIDE),
@@ -939,12 +971,12 @@ static int taurus_cpu_program_clock(struct taurus_cpu_daemon *cpud, u32 div,
 		       BIT(TAURUS_CPLLDIV_OVERRIDE),
 		       (div << 1) | BIT(TAURUS_CPLLDIV_OVERRIDE));
 	taurus_clk_read(cpud->regs, TAURUS_REG_CPLLDIV);
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+	taurus_udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
 
 	taurus_clk_rmw(cpud->regs, TAURUS_REG_CPLLDIV,
 		       BIT(TAURUS_CPLLDIV_CF_SEL), 0);
 	taurus_clk_read(cpud->regs, TAURUS_REG_CPLLDIV);
-	udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
+	taurus_udelay(TAURUS_DELAY_PLL_FOR_SWITCH);
 
 	return 0;
 }
