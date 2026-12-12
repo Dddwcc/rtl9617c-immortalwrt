@@ -732,6 +732,33 @@ static bool taurus_pe_core_idle(u32 rst, u32 cfg, unsigned int core)
 	       (cfg & BIT(TAURUS_CFG_PD_OFFLOAD0 + core));
 }
 
+/*
+ * taurus_soc_clks_setup() runs via CLK_OF_DECLARE before arch_timer registers
+ * its delay timer, so udelay() uses an uncalibrated zero lpj loop at boot.
+ * Use CNTPCT_EL0 directly when CNTFRQ_EL0 is populated (set by BL1 to 25 MHz)
+ * so early CPLL reset/lock/switch delays stay accurate.
+ */
+static void taurus_udelay(unsigned int usecs)
+{
+#ifdef CONFIG_ARM64
+	u64 freq = read_sysreg(cntfrq_el0);
+
+	if (freq) {
+		u64 ticks = DIV_ROUND_UP_ULL((u64)usecs * freq, 1000000ULL);
+		u64 start;
+
+		isb();
+		start = read_sysreg(cntpct_el0);
+		do {
+			cpu_relax();
+			isb();
+		} while ((read_sysreg(cntpct_el0) - start) < ticks);
+		return;
+	}
+#endif
+	udelay(usecs);
+}
+
 static bool taurus_pe_try_switch_to_fpll(struct taurus_clk_reg *clk_reg,
 					 bool sync_ccf)
 {
@@ -860,33 +887,6 @@ static int taurus_cpu_determine_rate(struct clk_hw *hw,
 
 	req->rate = best_rate;
 	return 0;
-}
-
-/*
- * taurus_soc_clks_setup() runs via CLK_OF_DECLARE before arch_timer registers
- * its delay timer, so udelay() uses an uncalibrated zero lpj loop at boot.
- * Use CNTPCT_EL0 directly when CNTFRQ_EL0 is populated (set by BL1 to 25 MHz)
- * so early CPLL reset/lock/switch delays stay accurate.
- */
-static void taurus_udelay(unsigned int usecs)
-{
-#ifdef CONFIG_ARM64
-	u64 freq = read_sysreg(cntfrq_el0);
-
-	if (freq) {
-		u64 ticks = DIV_ROUND_UP_ULL((u64)usecs * freq, 1000000ULL);
-		u64 start;
-
-		isb();
-		start = read_sysreg(cntpct_el0);
-		do {
-			cpu_relax();
-			isb();
-		} while ((read_sysreg(cntpct_el0) - start) < ticks);
-		return;
-	}
-#endif
-	udelay(usecs);
 }
 
 static int taurus_cpu_wait_cpll_lock(struct taurus_cpu_daemon *cpud)
