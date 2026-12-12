@@ -166,6 +166,14 @@
 		reg = <8>;
 		tx-polarity = <PHY_POL_INVERT>;
 		realtek,usxgmii-cfw = <0xaa>;
+		/*
+		 * 10G jack LED is driven by RTL8261N MMD 30 LED0/LED1: enable
+		 * all speeds (0x01ff) + LINK_EN (bit 25) + RX/TX activity blink
+		 * (bits 18..19) at 128 ms blink rate (verified on live X67S).
+		 */
+		realtek,led-blink-rate = <2>;
+		realtek,led0-mode = <0x020c01ff>;
+		realtek,led1-mode = <0x020c01ff>;
 	};
 };
 
