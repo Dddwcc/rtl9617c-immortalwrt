@@ -200,7 +200,7 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8852c.c
  	struct rtw8852c_efuse *map;
  
  	map = (struct rtw8852c_efuse *)log_map;
-@@ -658,6 +751,17 @@ static int rtw8852c_read_efuse(struct rt
+@@ -658,6 +751,22 @@ static int rtw8852c_read_efuse(struct rt
  	efuse->rfe_type = map->rfe_type;
  	efuse->xtal_cap = map->xtal_k;
  
@@ -214,6 +214,11 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8852c.c
 +
 +	if (efuse->xtal_cap == 0xff)
 +		efuse->xtal_cap = 0x3f;
++
++	rtw89_info(rtwdev,
++		   "5G xtal_cap=0x%x (efuse=0x%x factory=%s share_xtal=%d)\n",
++		   efuse->xtal_cap, map->xtal_k, cal ? "yes" : "no",
++		   rtwdev->cfo_tracking.share_xtal);
 +
  	return 0;
  }

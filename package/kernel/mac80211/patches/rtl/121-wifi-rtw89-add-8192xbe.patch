@@ -57,7 +57,7 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
 ===================================================================
 --- /dev/null
 +++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
-@@ -0,0 +1,3235 @@
+@@ -0,0 +1,3243 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +/* Copyright(c) 2019-2022  Realtek Corporation
 + */
@@ -645,12 +645,20 @@ Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
 +		rtw89_factory_fill_tssi(rtwdev, cal);
 +	}
 +
++	if (efuse->xtal_cap == 0xff)
++		efuse->xtal_cap = 0x3f;
++
 +	if (rtw89_is_ap_fw(rtwdev) &&
 +	    !of_property_read_bool(rtwdev->dev->of_node,
 +				   "realtek,preserve-xtal-trim")) {
 +		efuse->xtal_cap = 0x7f;
 +		rtwdev->cfo_tracking.share_xtal = true;
 +	}
++
++	rtw89_info(rtwdev,
++		   "2.4G xtal_cap=0x%x (efuse=0x%x factory=%s share_xtal=%d)\n",
++		   efuse->xtal_cap, map->xtal_k, cal ? "yes" : "no",
++		   rtwdev->cfo_tracking.share_xtal);
 +
 +	return 0;
 +}

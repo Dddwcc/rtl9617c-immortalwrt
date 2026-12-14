@@ -316,6 +316,15 @@
 		 * rtw8192xb_ap_variant unconditionally in rtw89_8192xbe_info, so
 		 * the AP firmware and AP rfe tables are always selected.
 		 */
+		/*
+		 * Keep the per-unit 2.4G XTAL trim (factory HW_XCAP_WLAN1_AX =
+		 * 63) instead of the AP-firmware blanket 0x7f.  The stock
+		 * driver programs the calibrated cap and keeps CFO tracking
+		 * running; forcing 0x7f here both detunes the crystal and
+		 * disables CFO tracking, which is what PT1570 avoids with the
+		 * same property.
+		 */
+		realtek,preserve-xtal-trim;
 		realtek,rfe-type = <54>;
 		nvmem-cells = <&wifi_cal_radio1>;
 		nvmem-cell-names = "wifi-calibration";
