@@ -233,6 +233,13 @@ static int rtl_ni_mib_p6_update_locked(struct rtl9617c_ni *ni)
 			return ret;
 
 		delta = (raw - c->p6_prev[id]) & RTL_NI_XGE_CNT_MASK;
+		/*
+		 * A real 48-bit rollover between polls cannot exceed 2^47
+		 * (~140 TB); a delta with bit 47 set means the hardware
+		 * counter was cleared externally, so resync from raw.
+		 */
+		if (delta & BIT_ULL(47))
+			delta = raw & RTL_NI_XGE_CNT_MASK;
 		c->p6_prev[id] = raw;
 		c->p6_mib[id] += delta;
 	}

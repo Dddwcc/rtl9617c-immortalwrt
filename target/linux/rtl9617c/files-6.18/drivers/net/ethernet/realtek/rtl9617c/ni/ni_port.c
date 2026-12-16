@@ -37,10 +37,10 @@
 #define TX_HDR_HIGH			BIT(13)
 #define TX_HDR_LOW(port)		((16 << 9) | ((port) << 3) | BIT(29))
 #define GLB_RESET_QXGMII		BIT(31)
-#define XGE_COM_RX_RESET		BIT(15)
-#define XGE_COM_TX_RESET		BIT(14)
-#define XGE_COM_IFACE_RESET		BIT(13)
-#define XGE_COM_MODE			GENMASK(6, 4)
+#define XGE_COM_TX_RESET		BIT(15)
+#define XGE_COM_RX_RESET		BIT(14)
+#define XGE_COM_CNTR_RESET		BIT(13)
+#define XGE_COM_STATS_ERR_ORDER		GENMASK(6, 4)
 #define XGE_TX_2_KEEP			(~(RTL_NI_XGE_TX2_READ_THR | \
 					   RTL_NI_XGE_TX2_FIFO_AFULL))
 #define XGE_TX_2_INIT			(FIELD_PREP(RTL_NI_XGE_TX2_READ_THR, 10) | \
@@ -109,49 +109,33 @@ static void rtl_ni_p6_mac_config(struct rtl9617c_ni *ni, bool xge_10g)
 		     (val & XGE_TX_2_KEEP) |
 		     (xge_10g ? XGE_TX_2_INIT_10G : XGE_TX_2_INIT));
 
-	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM, XGE_COM_IFACE_RESET | XGE_COM_MODE,
-		   XGE_COM_RX_RESET | XGE_COM_TX_RESET);
+	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM,
+		   XGE_COM_CNTR_RESET | XGE_COM_STATS_ERR_ORDER,
+		   XGE_COM_TX_RESET | XGE_COM_RX_RESET);
 	usleep_range(10000, 11000);
-	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM, XGE_COM_RX_RESET | XGE_COM_TX_RESET |
-		   XGE_COM_IFACE_RESET | XGE_COM_MODE, 0);
+	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM, XGE_COM_TX_RESET |
+		   XGE_COM_RX_RESET | XGE_COM_CNTR_RESET |
+		   XGE_COM_STATS_ERR_ORDER, 0);
 
+	/*
+	 * Select final gige_mode + inf_sel matching ca-ne.ko
+	 * __p6_mac_10g_config (gige_mode=0, inf_sel=XFI) vs
+	 * __p6_mac_1g_config (gige_mode=1, inf_sel=SGMII).  Never pulse
+	 * BIT(13) (cntr_rst) here — it clears all hardware XGE6 MIB counters.
+	 */
 	val = rtl_ni_read(ni, RTL_NI_XGE_MISC_CONFIG) &
 	      ~(RTL_NI_XGE_MISC_GIGE_MODE | RTL_NI_XGE_MISC_INF_SEL);
+	if (!xge_10g)
+		val |= RTL_NI_XGE_MISC_GIGE_MODE;
 	rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG, val);
-	rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG, val | RTL_NI_XGE_MISC_INF_XFI);
+	rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG,
+		     val | (xge_10g ? RTL_NI_XGE_MISC_INF_XFI :
+				      RTL_NI_XGE_MISC_INF_SGMII));
 	rtl_ni_rmw(ni, RTL_NI_GLB_NITX_MISC_CFG,
 		   RTL_NI_GLB_NITX_XGE6_TX_DRAIN, 0);
 
 	rtl_ni_rmw(ni, RTL_L2TM_ES_CTRL, 0, RTL_L2TM_ES_CTRL_P6);
 	rtl_ni_write(ni, RTL_QM_ES_CTRL, qm | RTL_QM_ES_NI_P6);
-}
-
-static void rtl_ni_p6_iface_select(struct rtl9617c_ni *ni, bool xge_10g)
-{
-	u32 val;
-
-	rtl_ni_rmw(ni, RTL_NI_GLB_NITX_MISC_CFG, 0,
-		   RTL_NI_GLB_NITX_XGE6_TX_DRAIN);
-	val = rtl_ni_read(ni, RTL_NI_XGE_MISC_CONFIG) &
-	      ~(RTL_NI_XGE_MISC_GIGE_MODE | RTL_NI_XGE_MISC_INF_SEL);
-	rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG, val);
-	if (xge_10g) {
-		/* Keep gige_mode clear and inf_sel = 2 (XFI) for 10G/5G USXGMII */
-		rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG,
-			     val | RTL_NI_XGE_MISC_INF_XFI);
-	} else {
-		/* Keep gige_mode set for <=2.5G SGMII/HiSGMII/USXGMII (inf_sel = 1) */
-		rtl_ni_write(ni, RTL_NI_XGE_MISC_CONFIG,
-			     val | RTL_NI_XGE_MISC_GIGE_MODE |
-			     RTL_NI_XGE_MISC_INF_SGMII);
-	}
-	usleep_range(10000, 11000);
-
-	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM, 0, XGE_COM_IFACE_RESET);
-	usleep_range(10000, 11000);
-	rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_COM, XGE_COM_IFACE_RESET, 0);
-	rtl_ni_rmw(ni, RTL_NI_GLB_NITX_MISC_CFG,
-		   RTL_NI_GLB_NITX_XGE6_TX_DRAIN, 0);
 }
 
 static int rtl_ni_port_serdes_apply(struct rtl9617c_ni_port *port,
@@ -194,12 +178,8 @@ static int rtl_ni_port_set_interface(struct rtl9617c_ni_port *port,
 	ret = rtl_ni_port_serdes_apply(port, interface);
 	if (!ret) {
 		port->interface = interface;
-		if (port->id == RTL_NI_PORT_P6) {
-			bool xge_10g = rtl_ni_p6_is_10g(port);
-
-			rtl_ni_p6_mac_config(ni, xge_10g);
-			rtl_ni_p6_iface_select(ni, xge_10g);
-		}
+		if (port->id == RTL_NI_PORT_P6)
+			rtl_ni_p6_mac_config(ni, rtl_ni_p6_is_10g(port));
 	}
 	mutex_unlock(&ni->lock);
 	return ret;
@@ -208,7 +188,6 @@ static int rtl_ni_port_set_interface(struct rtl9617c_ni_port *port,
 static void rtl_ni_port_set_speed(struct rtl9617c_ni_port *port, int speed)
 {
 	struct rtl9617c_ni *ni = port->ni;
-	bool xge_10g;
 	int ret;
 
 	if (!port->serdes)
@@ -241,9 +220,7 @@ static void rtl_ni_port_set_speed(struct rtl9617c_ni_port *port, int speed)
 	}
 
 	port->serdes_speed = speed;
-	xge_10g = rtl_ni_p6_is_10g(port);
-	rtl_ni_p6_mac_config(ni, xge_10g);
-	rtl_ni_p6_iface_select(ni, xge_10g);
+	rtl_ni_p6_mac_config(ni, rtl_ni_p6_is_10g(port));
 	mutex_unlock(&ni->lock);
 }
 
@@ -303,7 +280,6 @@ int rtl_ni_serdes_bringup(struct rtl9617c_ni *ni)
 		rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_RX, XGE_RX_CLEAR, XGE_RX_INIT);
 		rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_TX, XGE_TX_INIT, XGE_TX_INIT);
 		rtl_ni_write(ni, RTL_NI_GLB_INTF_RST_CONFIG, 0);
-		rtl_ni_p6_iface_select(ni, xge_10g);
 		if (port->fixed_link && port->serdes)
 			phy_reset(port->serdes);
 	}
@@ -434,7 +410,6 @@ static int rtl_ni_open(struct net_device *dev)
 		rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_RX, XGE_RX_CLEAR, XGE_RX_INIT);
 		rtl_ni_rmw(ni, RTL_NI_XGE_MAC_CFG_TX, XGE_TX_INIT, XGE_TX_INIT);
 		rtl_ni_write(ni, RTL_NI_GLB_INTF_RST_CONFIG, 0);
-		rtl_ni_p6_iface_select(ni, xge_10g);
 		phy_reset(port->serdes);
 		mutex_unlock(&ni->lock);
 	}
