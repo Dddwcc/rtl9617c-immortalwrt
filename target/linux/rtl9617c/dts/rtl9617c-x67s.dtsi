@@ -10,7 +10,8 @@
  * Shared board description for the X67S 10G PON SFU (stock XP602XVR / X67S,
  * PKG=BGA15, 512 MiB DDR3-1866 16-bit, 128 MiB ESMT F50L1G41LB SPI-NAND,
  * 1x 10G LAN via RTL8261N on Port 6 + 1x 1G LAN via internal GPHY on Port 0,
- * Semtech GN28L96 BOSA on I2C0 0x51, no Wi-Fi / USB / FXS).
+ * Semtech GN28L96 BOSA on I2C0 0x51, Silicon Labs Si32192-FM1 1-ch ISI FXS
+ * on SSP0/PER_SPI + GPIO 98 reset + LED_FXS on GPIO 12, no Wi-Fi / USB).
  *
  * Kept SoC-neutral so both the stock RTL9615C board (rtl9615c-x67s.dts) and a
  * future RTL9617C CPU-swapped variant can share this file cleanly.
@@ -99,6 +100,11 @@
 			gpios = <&gpio_bank0 11 GPIO_ACTIVE_HIGH>;
 			default-state = "on";
 		};
+		phone {
+			label = "LED_FXS";
+			gpios = <&gpio_bank0 12 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "fxs0";
+		};
 		lan1 {
 			label = "LED_EPHY0";
 			gpios = <&gpio_bank0 4 GPIO_ACTIVE_LOW>;
@@ -127,6 +133,12 @@
 			debounce-interval = <60>;
 		};
 	};
+};
+
+&fxs {
+	realtek,slic-type = "si32192";
+	reset-gpios = <&gpio_bank3 2 GPIO_ACTIVE_LOW>;
+	status = "okay";
 };
 
 &gpio0 {
