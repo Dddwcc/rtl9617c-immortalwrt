@@ -177,6 +177,7 @@ jobs:
         df -hT "$GITHUB_WORKSPACE"
         mkdir -p /workdir
         ln -sfn "$GITHUB_WORKSPACE" /workdir/openwrt
+        ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
         cd openwrt
         echo "源码提交: $(git rev-parse --short HEAD)"
         git log -1 --pretty=format:'  日期: %ci%n  标题: %s%n'
