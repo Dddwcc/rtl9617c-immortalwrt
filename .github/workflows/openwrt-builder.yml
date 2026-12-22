@@ -98,6 +98,51 @@ on:
         required: false
         default: ''
         type: string
+      rtl9617c_pon:
+        description: '9617c 组件：PON 控制套件（rtl9617c-pon-control + luci-app-rtl9617c-pon）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_pe:
+        description: '9617c 组件：PE 双核协处理器（rtl9617c-pe-offload + luci-app-rtl9617c-pe）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_qos_v2:
+        description: '9617c 组件：QoS v2 智能硬件流控（luci-app-rtl9617c-qos-v2）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_qos_v1:
+        description: '9617c 组件：旧版 QoS v1（与 QoS v2 互斥）'
+        required: false
+        default: false
+        type: boolean
+      rtl9617c_iptv_v2:
+        description: '9617c 组件：IPTV v2 融合套件（luci-app-rtl9617c-iptv-v2）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_multiwan:
+        description: '9617c 组件：多宽带业务总控（luci-app-rtl9617c-multiwan）'
+        required: false
+        default: false
+        type: boolean
+      rtl9617c_status_temp:
+        description: '9617c 组件：状态页温度挂件（依赖 PON 组件）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_fttr:
+        description: '9617c 组件：FTTR 控制中心（仅天邑 TYFZA1 机型生效）'
+        required: false
+        default: true
+        type: boolean
+      rtl9617c_fxs:
+        description: '9617c 组件：FXS 电话口 / H.248（仅带电话口的机型生效）'
+        required: false
+        default: true
+        type: boolean
 
 # =========================================================
 # 机型表（与上面 profile 下拉的 options 一一对应，改机型时两处一起改）
@@ -218,6 +263,8 @@ jobs:
         ADD_PASSWALL2: ${{ github.event.inputs.passwall2 || 'false' }}
         ADD_MOSDNS: ${{ github.event.inputs.mosdns || 'false' }}
         ADD_LUCKY: ${{ github.event.inputs.lucky || 'false' }}
+        ADD_FTTR: ${{ github.event.inputs.rtl9617c_fttr || 'true' }}
+        ADD_FXS: ${{ github.event.inputs.rtl9617c_fxs || 'true' }}
       run: |
         [ -n "$FEEDS_CONF" ] && [ -e "$FEEDS_CONF" ] && mv "$FEEDS_CONF" openwrt/feeds.conf.default
         chmod +x "$DIY_P1_SH"
@@ -291,6 +338,13 @@ jobs:
 
     - name: 应用可选插件与额外软件包
       env:
+        OPT_RTL9617C_PON: ${{ github.event.inputs.rtl9617c_pon || 'true' }}
+        OPT_RTL9617C_PE: ${{ github.event.inputs.rtl9617c_pe || 'true' }}
+        OPT_RTL9617C_QOS_V2: ${{ github.event.inputs.rtl9617c_qos_v2 || 'true' }}
+        OPT_RTL9617C_QOS_V1: ${{ github.event.inputs.rtl9617c_qos_v1 || 'false' }}
+        OPT_RTL9617C_IPTV_V2: ${{ github.event.inputs.rtl9617c_iptv_v2 || 'true' }}
+        OPT_RTL9617C_MULTIWAN: ${{ github.event.inputs.rtl9617c_multiwan || 'false' }}
+        OPT_RTL9617C_STATUS_TEMP: ${{ github.event.inputs.rtl9617c_status_temp || 'true' }}
         OPT_OPENCLASH: ${{ github.event.inputs.openclash || 'false' }}
         OPT_PASSWALL2: ${{ github.event.inputs.passwall2 || 'false' }}
         OPT_MOSDNS: ${{ github.event.inputs.mosdns || 'false' }}

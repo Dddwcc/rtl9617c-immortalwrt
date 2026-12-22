@@ -13,6 +13,11 @@
 
 set -o pipefail
 
+# 是否注入 FTTR 组件（workflow_dispatch 的 rtl9617c_fttr 开关，默认开）
+ADD_FTTR="${ADD_FTTR:-true}"
+# 是否注入 FXS 电话组件（workflow_dispatch 的 rtl9617c_fxs 开关，默认开）
+ADD_FXS="${ADD_FXS:-true}"
+
 echo "=========================================="
 echo "拉取可选插件 (diy-part1.sh - RTL9617C)"
 echo "=========================================="
@@ -39,10 +44,13 @@ fi
 if [ -f "$IMG_MK" ]; then
   PYTHONIOENCODING=utf-8 python3 - "$IMG_MK" <<'PY'
 import re
+import os
 import sys
 
 path = sys.argv[1]
 s = open(path, encoding="utf-8").read()
+add_fttr = os.environ.get("ADD_FTTR", "true").strip().lower() == "true"
+add_fxs = os.environ.get("ADD_FXS", "true").strip().lower() == "true"
 
 if "RTL9617C_FXS_PACKAGES :=" not in s:
     print("::warning::源码 image/Makefile 没有 RTL9617C_FXS_PACKAGES，跳过按机型功能包注入")
@@ -56,18 +64,24 @@ if FTTR_VAR not in s:
         r"[ \t]*audio-support kmod-rtl9617c-fxs rtl9617c-fxs-tools[ \t]*$",
         s,
     )
-    if not m:
+    if m:
+        if add_fxs:
+            replacement = (
+                "RTL9617C_FXS_PACKAGES := \\\n"
+                "\taudio-support kmod-sound-core kmod-rtl9617c-fxs rtl9617c-fxs-tools \\\n"
+                "\trtl9617c-fxs-h248 luci-app-rtl9617c-fxs luci-i18n-rtl9617c-fxs-zh-cn\n"
+            )
+        else:
+            replacement = "RTL9617C_FXS_PACKAGES :=\n"
+        if add_fttr:
+            replacement += (
+                "\nRTL9617C_TYFZA1_FTTR_PACKAGES := \\\n"
+                "\topenwrt-fttr luci-app-fttr kmod-tyfza1-cane-fpga\n"
+            )
+        s = s[:m.start()] + replacement + s[m.end():]
+    elif "kmod-sound-core" not in s or "luci-app-rtl9617c-fxs" not in s:
         print("::error::RTL9617C_FXS_PACKAGES 定义与预期不符，无法注入机型功能包")
         sys.exit(1)
-    replacement = (
-        "RTL9617C_FXS_PACKAGES := \\\n"
-        "\taudio-support kmod-sound-core kmod-rtl9617c-fxs rtl9617c-fxs-tools \\\n"
-        "\trtl9617c-fxs-h248 luci-app-rtl9617c-fxs luci-i18n-rtl9617c-fxs-zh-cn\n"
-        "\n"
-        "RTL9617C_TYFZA1_FTTR_PACKAGES := \\\n"
-        "\topenwrt-fttr luci-app-fttr kmod-tyfza1-cane-fpga\n"
-    )
-    s = s[:m.start()] + replacement + s[m.end():]
 
 FTTR_DEVICES = [
     "tianyi_tyfza1_2p5g",
@@ -76,7 +90,7 @@ FTTR_DEVICES = [
     "tianyi_tyfza1_4ge_asic",
 ]
 
-for dev in FTTR_DEVICES:
+for dev in (FTTR_DEVICES if add_fttr else []):
     start = s.find(f"define Device/{dev}\n")
     if start < 0:
         print(f"::error::image/Makefile 缺少 Device/{dev} 定义")
@@ -129,7 +143,7 @@ CAPS = {
     ),
     "FTTR": (
         FTTR_VAR,
-        set(FTTR_DEVICES),
+        set(FTTR_DEVICES) if add_fttr else set(),
     ),
 }
 
@@ -153,7 +167,10 @@ for label, (var, expected) in CAPS.items():
         sys.exit(1)
 
 open(path, "w", encoding="utf-8", newline="\n").write(s)
-print("✅ 已按机型注入 FXS/FTTR 功能包，并完成 WiFi/FXS/FTTR 机型分组自检")
+print(
+    f"✅ 机型功能包注入完成（FXS={'on' if add_fxs else 'off'}, "
+    f"FTTR={'on' if add_fttr else 'off'}），完成 WiFi/FXS/FTTR 机型分组自检"
+)
 PY
   rc=$?
   if [ "$rc" -eq 2 ]; then
